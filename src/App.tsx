@@ -6,6 +6,8 @@ import { AuthProvider, useAuth } from './context/AuthContext'
 import { Layout } from './components/Layout'
 import { LoginPage } from './pages/LoginPage'
 import { ProductsPage } from './pages/ProductsPage'
+import { CashSessionPage } from './pages/CashSessionPage'
+import { PosPage } from './pages/PosPage'
 
 function ModulePlaceholder({ title }: { title: string }) {
   return (
@@ -36,14 +38,14 @@ function AppRoutes() {
   return (
     <Routes>
       <Route element={<Layout />}>
-        <Route path="/" element={<Navigate to="/productos" replace />} />
+        <Route path="/" element={<Navigate to="/pos" replace />} />
+        <Route path="/pos" element={<PosPage />} />
         <Route path="/productos" element={<ProductsPage />} />
-        <Route path="/pos" element={<ModulePlaceholder title="Punto de Venta (POS)" />} />
-        <Route path="/caja" element={<ModulePlaceholder title="Caja y Turnos" />} />
+        <Route path="/caja" element={<CashSessionPage />} />
         <Route path="/clientes" element={<ModulePlaceholder title="Clientes y Fiados" />} />
         <Route path="/compras" element={<ModulePlaceholder title="Compras y Proveedores" />} />
         <Route path="/reportes" element={<ModulePlaceholder title="Dashboard y Reportes" />} />
-        <Route path="*" element={<Navigate to="/productos" replace />} />
+        <Route path="*" element={<Navigate to="/pos" replace />} />
       </Route>
     </Routes>
   )

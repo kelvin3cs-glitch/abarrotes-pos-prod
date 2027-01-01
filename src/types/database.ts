@@ -48,3 +48,43 @@ export interface CashSession {
   notes: string | null
   status: 'open' | 'closed'
 }
+
+export interface CashMovement {
+  id: string
+  session_id: string
+  user_id: string
+  movement_type: 'in' | 'out'
+  amount: number
+  reason: string
+  created_at: string
+}
+
+export interface CartItem {
+  product: Product
+  quantity: number
+  unit_price: number
+}
+
+export interface SalePaymentInput {
+  payment_method: PaymentMethod
+  amount: number
+  reference_code?: string | null
+}
+
+export interface SaleReceipt {
+  sale_id: string
+  ticket_number: number
+  total: number
+  discount: number
+  amount_paid: number
+  change_given: number
+  created_at: string
+  items: {
+    name: string
+    unit_type: UnitType
+    quantity: number
+    unit_price: number
+    subtotal: number
+  }[]
+  payments: SalePaymentInput[]
+}
