@@ -4,6 +4,7 @@
 export type UserRole = 'admin' | 'cajero'
 export type UnitType = 'unit' | 'weight' | 'pack'
 export type PaymentMethod = 'efectivo' | 'yape' | 'plin' | 'tarjeta' | 'fiado'
+export type CashPaymentMethod = 'efectivo' | 'yape' | 'plin' | 'tarjeta'
 export type InventoryMovementType =
   | 'sale'
   | 'purchase'
@@ -31,6 +32,28 @@ export interface Supplier {
   ruc: string | null
   phone: string | null
   contact_name: string | null
+  notes: string | null
+  created_at: string
+}
+
+export interface Customer {
+  id: string
+  name: string
+  document_number: string | null
+  phone: string | null
+  credit_limit: number
+  current_debt: number
+  is_active: boolean
+  created_at: string
+}
+
+export interface CustomerPayment {
+  id: string
+  customer_id: string
+  session_id: string
+  user_id: string
+  payment_method: CashPaymentMethod
+  amount: number
   notes: string | null
   created_at: string
 }
@@ -114,6 +137,7 @@ export interface SalePaymentInput {
 export interface SaleReceipt {
   sale_id: string
   ticket_number: number
+  customer_name?: string | null
   total: number
   discount: number
   amount_paid: number

@@ -2,7 +2,7 @@
  * PANTALLA DE PUNTO DE VENTA (POS RÁPIDO)
  * - Integración directa con Zebra DS22 (escaneo -> carrito).
  * - Venta a granel por Kg o por monto en Soles (ej. S/ 2.50).
- * - Pago simple o mixto (Efectivo, Yape, Plin, Tarjeta).
+ * - Pago simple o mixto: Efectivo, Yape, Plin, Tarjeta y FIADO.
  * - Ejecución atómica mediante RPC `process_sale` en Supabase.
  * - Ticket térmico listo para imprimir (80mm / 58mm).
  * ========================================================= */
@@ -19,6 +19,7 @@ import {
   Banknote,
   Smartphone,
   CreditCard,
+  BookOpen,
   Printer,
   CheckCircle2,
   AlertTriangle,
@@ -30,6 +31,7 @@ import { useBarcodeScanner } from '../hooks/useBarcodeScanner'
 import { useCartStore } from '../store/cartStore'
 import type {
   CashSession,
+  Customer,
   PaymentMethod,
   Product,
   SalePaymentInput,
@@ -43,6 +45,7 @@ const PAYMENT_OPTIONS: { id: PaymentMethod; label: string }[] = [
   { id: 'yape', label: 'Yape' },
   { id: 'plin', label: 'Plin' },
   { id: 'tarjeta', label: 'Tarjeta' },
+  { id: 'fiado', label: 'Fiado' },
 ]
 
 export function PosPage() {
@@ -50,6 +53,7 @@ export function PosPage() {
     useCartStore()
 
   const [products, setProducts] = useState<Product[]>([])
+  const [customers, setCustomers] = useState<Customer[]>([])
   const [activeSession, setActiveSession] = useState<CashSession | null>(null)
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState('')
@@ -62,6 +66,7 @@ export function PosPage() {
 
   // Modal de cobro
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false)
+  const [selectedCustomerId, setSelectedCustomerId] = useState('')
   const [paymentMode, setPaymentMode] = useState<'single' | 'mixed'>('single')
   const [singleMethod, setSingleMethod] = useState<PaymentMethod>('efectivo')
   const [cashReceived, setCashReceived] = useState('')
@@ -71,6 +76,7 @@ export function PosPage() {
     yape: '',
     plin: '',
     tarjeta: '',
+    fiado: '',
   })
   const [processingSale, setProcessingSale] = useState(false)
   const [checkoutError, setCheckoutError] = useState<string | null>(null)
@@ -84,12 +90,13 @@ export function PosPage() {
   }
 
   /* ---------------------------------------------------------
-   * Cargar productos activos y verificar sesión de caja abierta
+   * Cargar productos activos, clientes y sesión de caja abierta
    * --------------------------------------------------------- */
   const loadPosData = async () => {
     setLoading(true)
-    const [prodRes, sessionRes] = await Promise.all([
+    const [prodRes, custRes, sessionRes] = await Promise.all([
       supabase.from('products').select('*').eq('is_active', true).order('name'),
+      supabase.from('customers').select('*').eq('is_active', true).order('name'),
       supabase
         .from('cash_sessions')
         .select('*')
@@ -100,6 +107,7 @@ export function PosPage() {
     ])
 
     if (prodRes.data) setProducts(prodRes.data as Product[])
+    if (custRes.data) setCustomers(custRes.data as Customer[])
     setActiveSession((sessionRes.data as CashSession | null) ?? null)
     setLoading(false)
   }
@@ -156,7 +164,7 @@ export function PosPage() {
   })
 
   /* ---------------------------------------------------------
-   * Totales del carrito
+   * Totales del carrito y cliente seleccionado
    * --------------------------------------------------------- */
   const subtotal = useMemo(
     () =>
@@ -168,6 +176,11 @@ export function PosPage() {
   )
 
   const total = Math.max(0, Number((subtotal - discount).toFixed(2)))
+
+  const selectedCustomer = useMemo(
+    () => customers.find((c) => c.id === selectedCustomerId) ?? null,
+    [customers, selectedCustomerId]
+  )
 
   const filteredProducts = useMemo(() => {
     const term = search.trim().toLowerCase()
@@ -188,11 +201,12 @@ export function PosPage() {
   const openCheckout = () => {
     if (items.length === 0) return
     setCheckoutError(null)
+    setSelectedCustomerId('')
     setPaymentMode('single')
     setSingleMethod('efectivo')
     setCashReceived(total.toFixed(2))
     setReferenceCode('')
-    setMixedPayments({ efectivo: '', yape: '', plin: '', tarjeta: '' })
+    setMixedPayments({ efectivo: '', yape: '', plin: '', tarjeta: '', fiado: '' })
     setIsCheckoutOpen(true)
   }
 
@@ -214,8 +228,14 @@ export function PosPage() {
           return
         }
         amountPaid = received
-        // En sale_payments guardamos el neto aplicado a la venta para que el arqueo cuadre exacto
         paymentsPayload = [{ payment_method: 'efectivo', amount: total }]
+      } else if (singleMethod === 'fiado') {
+        if (!selectedCustomerId) {
+          setCheckoutError('Selecciona un cliente para registrar una venta al fiado.')
+          return
+        }
+        amountPaid = 0
+        paymentsPayload = [{ payment_method: 'fiado', amount: total }]
       } else {
         paymentsPayload = [
           {
@@ -243,8 +263,20 @@ export function PosPage() {
         )
         return
       }
+
+      const hasFiado = entries.some((e) => e.payment_method === 'fiado')
+      if (hasFiado && !selectedCustomerId) {
+        setCheckoutError('Selecciona un cliente para incluir un monto al fiado.')
+        return
+      }
+
       paymentsPayload = entries
-      amountPaid = sumMixed
+      amountPaid = Number(
+        entries
+          .filter((e) => e.payment_method !== 'fiado')
+          .reduce((acc, e) => acc + e.amount, 0)
+          .toFixed(2)
+      )
     }
 
     setProcessingSale(true)
@@ -257,7 +289,7 @@ export function PosPage() {
 
     const { data, error } = await supabase.rpc('process_sale', {
       p_session_id: activeSession.id,
-      p_customer_id: null,
+      p_customer_id: selectedCustomerId || null,
       p_discount: discount,
       p_amount_paid: amountPaid,
       p_items: itemsPayload,
@@ -281,6 +313,7 @@ export function PosPage() {
     setReceipt({
       sale_id: result.sale_id,
       ticket_number: result.ticket_number,
+      customer_name: selectedCustomer?.name ?? null,
       total: Number(result.total),
       discount,
       amount_paid: amountPaid,
@@ -305,9 +338,6 @@ export function PosPage() {
     return <div className="p-8 text-slate-400">Cargando Punto de Venta...</div>
   }
 
-  /* ---------------------------------------------------------
-   * Bloqueo de seguridad si no hay caja abierta
-   * --------------------------------------------------------- */
   if (!activeSession) {
     return (
       <div className="max-w-lg mx-auto mt-16 bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center space-y-4">
@@ -332,6 +362,10 @@ export function PosPage() {
     paymentMode === 'single' && singleMethod === 'efectivo'
       ? Math.max(0, (Number(cashReceived) || 0) - total)
       : 0
+
+  const needsCustomer =
+    (paymentMode === 'single' && singleMethod === 'fiado') ||
+    (paymentMode === 'mixed' && Number(mixedPayments.fiado) > 0)
 
   return (
     <div className="grid lg:grid-cols-12 gap-5 h-[calc(100vh-3rem)]">
@@ -367,7 +401,6 @@ export function PosPage() {
           )}
         </div>
 
-        {/* Buscador manual */}
         <div className="relative">
           <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
           <input
@@ -379,7 +412,6 @@ export function PosPage() {
           />
         </div>
 
-        {/* Grilla de productos */}
         <div className="flex-1 overflow-y-auto grid sm:grid-cols-2 xl:grid-cols-3 gap-3 content-start pr-1">
           {filteredProducts.map((prod) => (
             <button
@@ -437,7 +469,6 @@ export function PosPage() {
           )}
         </div>
 
-        {/* Lista de ítems en carrito */}
         <div className="flex-1 overflow-y-auto divide-y divide-slate-800 px-4">
           {items.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center text-slate-500 p-6 space-y-2">
@@ -505,7 +536,6 @@ export function PosPage() {
           )}
         </div>
 
-        {/* Pie del carrito: totales y botón cobrar */}
         <div className="p-4 border-t border-slate-800 bg-slate-900/95 space-y-3">
           <div className="flex items-center justify-between text-xs text-slate-400">
             <span>Subtotal</span>
@@ -635,11 +665,11 @@ export function PosPage() {
       )}
 
       {/* =========================================================
-       * MODAL 2: COBRO (PAGO SIMPLE O MIXTO)
+       * MODAL 2: COBRO (PAGO SIMPLE O MIXTO + FIADO)
        * ========================================================= */}
       {isCheckoutOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
-          <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4 shadow-2xl">
+          <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4 shadow-2xl max-h-[92vh] overflow-y-auto">
             <div className="flex items-center justify-between">
               <h3 className="text-lg font-bold text-white">Procesar Cobro</h3>
               <button
@@ -663,6 +693,38 @@ export function PosPage() {
                 {checkoutError}
               </div>
             )}
+
+            {/* Selector de Cliente (obligatorio si hay Fiado) */}
+            <div className="space-y-1">
+              <label className="text-xs font-medium text-slate-300">
+                Cliente {needsCustomer ? <span className="text-amber-400">* (Requerido para fiado)</span> : '(opcional)'}
+              </label>
+              <select
+                value={selectedCustomerId}
+                onChange={(e) => setSelectedCustomerId(e.target.value)}
+                className={`w-full px-3 py-2 rounded-lg bg-slate-800 border text-sm text-white focus:outline-none ${
+                  needsCustomer && !selectedCustomerId
+                    ? 'border-amber-500'
+                    : 'border-slate-700 focus:border-emerald-500'
+                }`}
+              >
+                <option value="">Cliente general / Público</option>
+                {customers.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name} {Number(c.current_debt) > 0 ? `(Deuda: S/ ${Number(c.current_debt).toFixed(2)})` : ''}
+                  </option>
+                ))}
+              </select>
+
+              {selectedCustomer && (
+                <p className="text-[11px] text-slate-400 font-mono">
+                  Deuda actual: S/ {Number(selectedCustomer.current_debt).toFixed(2)} · Límite:{' '}
+                  {Number(selectedCustomer.credit_limit) > 0
+                    ? `S/ ${Number(selectedCustomer.credit_limit).toFixed(2)}`
+                    : 'Sin límite'}
+                </p>
+              )}
+            </div>
 
             {/* Selector Pago Simple vs Mixto */}
             <div className="grid grid-cols-2 gap-2">
@@ -699,8 +761,12 @@ export function PosPage() {
                       type="button"
                       onClick={() => setSingleMethod(opt.id)}
                       className={`flex items-center justify-center gap-2 py-2.5 rounded-lg text-sm font-medium border cursor-pointer ${
+                        opt.id === 'fiado' ? 'col-span-2' : ''
+                      } ${
                         singleMethod === opt.id
-                          ? 'bg-sky-600/20 border-sky-500 text-sky-300'
+                          ? opt.id === 'fiado'
+                            ? 'bg-amber-500/20 border-amber-500 text-amber-300'
+                            : 'bg-sky-600/20 border-sky-500 text-sky-300'
                           : 'bg-slate-800 border-slate-700 text-slate-300'
                       }`}
                     >
@@ -709,12 +775,13 @@ export function PosPage() {
                         <Smartphone className="w-4 h-4" />
                       )}
                       {opt.id === 'tarjeta' && <CreditCard className="w-4 h-4" />}
+                      {opt.id === 'fiado' && <BookOpen className="w-4 h-4" />}
                       {opt.label}
                     </button>
                   ))}
                 </div>
 
-                {singleMethod === 'efectivo' ? (
+                {singleMethod === 'efectivo' && (
                   <div className="space-y-2">
                     <label className="text-xs text-slate-300">Efectivo recibido (S/)</label>
                     <input
@@ -733,7 +800,11 @@ export function PosPage() {
                       </span>
                     </div>
                   </div>
-                ) : (
+                )}
+
+                {(singleMethod === 'yape' ||
+                  singleMethod === 'plin' ||
+                  singleMethod === 'tarjeta') && (
                   <div className="space-y-1">
                     <label className="text-xs text-slate-300">
                       N° de operación / referencia (opcional)
@@ -745,6 +816,12 @@ export function PosPage() {
                       placeholder="Ej. 0048291"
                       className="w-full px-3 py-2 rounded-lg bg-slate-800 border border-slate-700 text-sm font-mono text-white focus:outline-none focus:border-emerald-500"
                     />
+                  </div>
+                )}
+
+                {singleMethod === 'fiado' && (
+                  <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200">
+                    El monto total (S/ {total.toFixed(2)}) se sumará a la cuenta por cobrar del cliente seleccionado.
                   </div>
                 )}
               </div>
@@ -795,6 +872,7 @@ export function PosPage() {
                 <p className="font-bold text-sm">ABARROTES POS</p>
                 <p>Ticket Interno #{String(receipt.ticket_number).padStart(6, '0')}</p>
                 <p>{new Date(receipt.created_at).toLocaleString('es-PE')}</p>
+                {receipt.customer_name && <p className="mt-1">Cliente: {receipt.customer_name}</p>}
               </div>
 
               <div className="border-b border-dashed border-black pb-2 space-y-1">

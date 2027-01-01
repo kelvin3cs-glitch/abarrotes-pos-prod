@@ -9,6 +9,7 @@ import { ProductsPage } from './pages/ProductsPage'
 import { CashSessionPage } from './pages/CashSessionPage'
 import { PosPage } from './pages/PosPage'
 import { PurchasesPage } from './pages/PurchasesPage'
+import { CustomersPage } from './pages/CustomersPage'
 
 function ModulePlaceholder({ title }: { title: string }) {
   return (
@@ -43,7 +44,7 @@ function AppRoutes() {
         <Route path="/pos" element={<PosPage />} />
         <Route path="/productos" element={<ProductsPage />} />
         <Route path="/caja" element={<CashSessionPage />} />
-        <Route path="/clientes" element={<ModulePlaceholder title="Clientes y Fiados" />} />
+        <Route path="/clientes" element={<CustomersPage />} />
         <Route path="/compras" element={<PurchasesPage />} />
         <Route path="/reportes" element={<ModulePlaceholder title="Dashboard y Reportes" />} />
         <Route path="*" element={<Navigate to="/pos" replace />} />
