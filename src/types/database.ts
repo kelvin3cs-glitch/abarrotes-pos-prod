@@ -4,6 +4,12 @@
 export type UserRole = 'admin' | 'cajero'
 export type UnitType = 'unit' | 'weight' | 'pack'
 export type PaymentMethod = 'efectivo' | 'yape' | 'plin' | 'tarjeta' | 'fiado'
+export type InventoryMovementType =
+  | 'sale'
+  | 'purchase'
+  | 'adjustment'
+  | 'waste'
+  | 'void_sale'
 
 export interface Profile {
   id: string
@@ -16,6 +22,16 @@ export interface Profile {
 export interface Category {
   id: string
   name: string
+  created_at: string
+}
+
+export interface Supplier {
+  id: string
+  name: string
+  ruc: string | null
+  phone: string | null
+  contact_name: string | null
+  notes: string | null
   created_at: string
 }
 
@@ -34,6 +50,30 @@ export interface Product {
   is_active: boolean
   created_at: string
   updated_at: string
+}
+
+export interface InventoryMovement {
+  id: string
+  product_id: string
+  user_id: string
+  movement_type: InventoryMovementType
+  quantity: number
+  previous_stock: number
+  new_stock: number
+  reference_id: string | null
+  notes: string | null
+  created_at: string
+}
+
+export interface Purchase {
+  id: string
+  supplier_id: string | null
+  user_id: string
+  document_number: string | null
+  total: number
+  notes: string | null
+  created_at: string
+  suppliers?: { name: string } | null
 }
 
 export interface CashSession {

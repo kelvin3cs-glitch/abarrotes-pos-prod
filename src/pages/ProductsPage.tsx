@@ -1,9 +1,8 @@
 /* =========================================================
  * MÓDULO DE PRODUCTOS E INVENTARIO (CRUD + ZEBRA DS22)
- * - Escaneo rápido con Zebra DS22: busca producto existente
- *   para editarlo o abre alta rápida con el código precargado.
- * - Soporte de unidad, peso (kg) y paquete.
- * - Cálculo en vivo de margen de ganancia.
+ * - Escaneo rápido con Zebra DS22 para buscar o crear.
+ * - Mantenedor integrado de Categorías (Crear / Renombrar / Eliminar).
+ * - Visor de Kardex por producto (entradas, salidas y saldos).
  * ========================================================= */
 import { useEffect, useMemo, useState } from 'react'
 import type { SyntheticEvent } from 'react'
@@ -16,10 +15,20 @@ import {
   X,
   CheckCircle2,
   Package,
+  Tag,
+  History,
+  Trash2,
+  Save,
 } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { useBarcodeScanner } from '../hooks/useBarcodeScanner'
-import type { Category, Product, UnitType } from '../types/database'
+import type {
+  Category,
+  InventoryMovement,
+  InventoryMovementType,
+  Product,
+  UnitType,
+} from '../types/database'
 
 interface ProductFormState {
   barcode: string
@@ -55,7 +64,14 @@ const UNIT_LABELS: Record<UnitType, string> = {
   pack: 'Paquete',
 }
 
-// Limpia caracteres de control invisibles si el escáner escribe directo en un input
+const MOVEMENT_LABELS: Record<InventoryMovementType, { label: string; color: string }> = {
+  sale: { label: 'Venta', color: 'text-red-400 bg-red-500/10 border-red-500/30' },
+  purchase: { label: 'Compra', color: 'text-emerald-400 bg-emerald-500/10 border-emerald-500/30' },
+  adjustment: { label: 'Ajuste', color: 'text-sky-400 bg-sky-500/10 border-sky-500/30' },
+  waste: { label: 'Merma', color: 'text-amber-400 bg-amber-500/10 border-amber-500/30' },
+  void_sale: { label: 'Anulación', color: 'text-purple-400 bg-purple-500/10 border-purple-500/30' },
+}
+
 const sanitizeCode = (value: string) => value.replace(/[\x00-\x1F\x7F]/g, '').trim()
 
 export function ProductsPage() {
@@ -68,13 +84,25 @@ export function ProductsPage() {
   const [selectedCategory, setSelectedCategory] = useState('')
   const [onlyLowStock, setOnlyLowStock] = useState(false)
 
-  // Modal de creación / edición
+  // Modal de creación / edición de producto
   const [isModalOpen, setIsModalOpen] = useState(false)
   const [editingProduct, setEditingProduct] = useState<Product | null>(null)
   const [form, setForm] = useState<ProductFormState>(EMPTY_FORM)
   const [saving, setSaving] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
   const [toast, setToast] = useState<string | null>(null)
+
+  // Modal de Mantenedor de Categorías
+  const [isCategoryModalOpen, setIsCategoryModalOpen] = useState(false)
+  const [newCategoryName, setNewCategoryName] = useState('')
+  const [editingCatId, setEditingCatId] = useState<string | null>(null)
+  const [editingCatName, setEditingCatName] = useState('')
+  const [catError, setCatError] = useState<string | null>(null)
+
+  // Modal de Visor de Kardex
+  const [kardexProduct, setKardexProduct] = useState<Product | null>(null)
+  const [kardexMovements, setKardexMovements] = useState<InventoryMovement[]>([])
+  const [loadingKardex, setLoadingKardex] = useState(false)
 
   /* ---------------------------------------------------------
    * Cargar productos y categorías desde Supabase
@@ -101,7 +129,7 @@ export function ProductsPage() {
   }
 
   /* ---------------------------------------------------------
-   * Abrir modal para crear o editar
+   * Abrir modales de Producto y Kardex
    * --------------------------------------------------------- */
   const openCreateModal = (prefilledBarcode = '') => {
     setEditingProduct(null)
@@ -132,11 +160,25 @@ export function ProductsPage() {
     setIsModalOpen(true)
   }
 
+  const openKardexModal = async (product: Product) => {
+    setKardexProduct(product)
+    setLoadingKardex(true)
+    const { data } = await supabase
+      .from('inventory_movements')
+      .select('*')
+      .eq('product_id', product.id)
+      .order('created_at', { ascending: false })
+      .limit(50)
+
+    setKardexMovements((data as InventoryMovement[]) ?? [])
+    setLoadingKardex(false)
+  }
+
   /* ---------------------------------------------------------
    * Integración Zebra DS22 en Inventario
    * --------------------------------------------------------- */
   useBarcodeScanner({
-    enabled: !isModalOpen,
+    enabled: !isModalOpen && !isCategoryModalOpen && !kardexProduct,
     onScan: (rawCode) => {
       const cleanCode = sanitizeCode(rawCode)
       const existing = products.find(
@@ -154,7 +196,7 @@ export function ProductsPage() {
   })
 
   /* ---------------------------------------------------------
-   * Guardar producto (INSERT / UPDATE)
+   * CRUD de Productos
    * --------------------------------------------------------- */
   const handleSave = async (e: SyntheticEvent<HTMLFormElement>) => {
     e.preventDefault()
@@ -212,6 +254,69 @@ export function ProductsPage() {
   }
 
   /* ---------------------------------------------------------
+   * CRUD de Categorías
+   * --------------------------------------------------------- */
+  const handleCreateCategory = async (e: SyntheticEvent<HTMLFormElement>) => {
+    e.preventDefault()
+    setCatError(null)
+    const trimmed = newCategoryName.trim()
+    if (!trimmed) return
+
+    const { error } = await supabase.from('categories').insert({ name: trimmed })
+    if (error) {
+      setCatError(
+        error.code === '23505'
+          ? 'Ya existe una categoría con ese nombre.'
+          : error.message
+      )
+      return
+    }
+
+    setNewCategoryName('')
+    showToast(`Categoría "${trimmed}" creada.`)
+    fetchData()
+  }
+
+  const handleUpdateCategory = async (id: string) => {
+    setCatError(null)
+    const trimmed = editingCatName.trim()
+    if (!trimmed) return
+
+    const { error } = await supabase
+      .from('categories')
+      .update({ name: trimmed })
+      .eq('id', id)
+
+    if (error) {
+      setCatError(
+        error.code === '23505'
+          ? 'Ya existe otra categoría con ese nombre.'
+          : error.message
+      )
+      return
+    }
+
+    setEditingCatId(null)
+    setEditingCatName('')
+    fetchData()
+  }
+
+  const handleDeleteCategory = async (cat: Category) => {
+    setCatError(null)
+    const confirmed = window.confirm(
+      `¿Eliminar la categoría "${cat.name}"? Los productos asignados quedarán como "Sin categoría".`
+    )
+    if (!confirmed) return
+
+    const { error } = await supabase.from('categories').delete().eq('id', cat.id)
+    if (error) {
+      setCatError(error.message)
+      return
+    }
+    fetchData()
+  }
+
+  /* ---------------------------------------------------------
    * Cálculos y filtros derivados
    * --------------------------------------------------------- */
   const categoryMap = useMemo(() => {
@@ -240,7 +345,6 @@ export function ProductsPage() {
     [products]
   )
 
-  // Margen en vivo dentro del modal
   const costNum = Number(form.cost_price) || 0
   const saleNum = Number(form.sale_price) || 0
   const profit = saleNum - costNum
@@ -261,13 +365,28 @@ export function ProductsPage() {
           </p>
         </div>
 
-        <button
-          onClick={() => openCreateModal()}
-          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-sm transition cursor-pointer"
-        >
-          <Plus className="w-4 h-4" />
-          Nuevo Producto
-        </button>
+        <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => {
+              setCatError(null)
+              setIsCategoryModalOpen(true)
+            }}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-medium text-sm transition cursor-pointer"
+          >
+            <Tag className="w-4 h-4 text-sky-400" />
+            Categorías ({categories.length})
+          </button>
+
+          <button
+            type="button"
+            onClick={() => openCreateModal()}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-sm transition cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            Nuevo Producto
+          </button>
+        </div>
       </div>
 
       {/* Notificación flotante */}
@@ -335,7 +454,7 @@ export function ProductsPage() {
                 <th className="py-3 px-4 text-right">Precio Venta</th>
                 <th className="py-3 px-4 text-right">Stock</th>
                 <th className="py-3 px-4 text-center">Estado</th>
-                <th className="py-3 px-4 text-right">Acción</th>
+                <th className="py-3 px-4 text-right">Acciones</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800 text-sm">
@@ -402,13 +521,25 @@ export function ProductsPage() {
                         </span>
                       </td>
                       <td className="py-3 px-4 text-right">
-                        <button
-                          onClick={() => openEditModal(prod)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs transition cursor-pointer"
-                        >
-                          <Edit2 className="w-3.5 h-3.5" />
-                          Editar
-                        </button>
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openKardexModal(prod)}
+                            title="Ver Kardex"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 text-xs transition cursor-pointer"
+                          >
+                            <History className="w-3.5 h-3.5" />
+                            Kardex
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(prod)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs transition cursor-pointer"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                            Editar
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   )
@@ -419,7 +550,9 @@ export function ProductsPage() {
         </div>
       </div>
 
-      {/* Modal de Crear / Editar Producto */}
+      {/* =========================================================
+       * MODAL 1: CREAR / EDITAR PRODUCTO
+       * ========================================================= */}
       {isModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
           <div className="w-full max-w-2xl bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl overflow-hidden">
@@ -581,7 +714,6 @@ export function ProductsPage() {
                 </div>
               </div>
 
-              {/* Indicador de margen y estado activo */}
               <div className="flex flex-wrap items-center justify-between gap-4 pt-2 border-t border-slate-800">
                 <div className="text-xs text-slate-400">
                   Ganancia estimada:{' '}
@@ -621,6 +753,201 @@ export function ProductsPage() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* =========================================================
+       * MODAL 2: MANTENEDOR DE CATEGORÍAS
+       * ========================================================= */}
+      {isCategoryModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <div className="w-full max-w-lg bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-800">
+              <h3 className="text-lg font-bold text-white flex items-center gap-2">
+                <Tag className="w-5 h-5 text-sky-400" />
+                Mantenedor de Categorías
+              </h3>
+              <button
+                type="button"
+                onClick={() => setIsCategoryModalOpen(false)}
+                className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4">
+              {catError && (
+                <div className="p-3 rounded-lg bg-red-500/10 border border-red-500/30 text-red-400 text-xs">
+                  {catError}
+                </div>
+              )}
+
+              <form onSubmit={handleCreateCategory} className="flex gap-2">
+                <input
+                  type="text"
+                  required
+                  value={newCategoryName}
+                  onChange={(e) => setNewCategoryName(e.target.value)}
+                  placeholder="Nueva categoría (ej. Licores, Mascotas...)"
+                  className="flex-1 px-3 py-2 rounded-lg bg-slate-800 border border-slate-700 text-sm text-white focus:outline-none focus:border-emerald-500"
+                />
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold cursor-pointer"
+                >
+                  Agregar
+                </button>
+              </form>
+
+              <ul className="divide-y divide-slate-800 max-h-80 overflow-y-auto border border-slate-800 rounded-xl">
+                {categories.map((cat) => (
+                  <li key={cat.id} className="px-3.5 py-2.5 flex items-center justify-between gap-2">
+                    {editingCatId === cat.id ? (
+                      <div className="flex-1 flex items-center gap-2">
+                        <input
+                          type="text"
+                          autoFocus
+                          value={editingCatName}
+                          onChange={(e) => setEditingCatName(e.target.value)}
+                          onKeyDown={(e) => e.key === 'Enter' && handleUpdateCategory(cat.id)}
+                          className="flex-1 px-2.5 py-1 rounded bg-slate-800 border border-emerald-500 text-sm text-white focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleUpdateCategory(cat.id)}
+                          className="p-1.5 rounded bg-emerald-600 text-white cursor-pointer"
+                        >
+                          <Save className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingCatId(null)}
+                          className="p-1.5 rounded bg-slate-800 text-slate-400 cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        <span className="text-sm text-slate-200">{cat.name}</span>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingCatId(cat.id)
+                              setEditingCatName(cat.name)
+                            }}
+                            className="p-1.5 rounded text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteCategory(cat)}
+                            className="p-1.5 rounded text-slate-400 hover:text-red-400 hover:bg-slate-800 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* =========================================================
+       * MODAL 3: VISOR DE KARDEX POR PRODUCTO
+       * ========================================================= */}
+      {kardexProduct && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <div className="w-full max-w-3xl bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-800">
+              <div>
+                <h3 className="text-lg font-bold text-white flex items-center gap-2">
+                  <History className="w-5 h-5 text-sky-400" />
+                  Kardex — {kardexProduct.name}
+                </h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Stock actual:{' '}
+                  <span className="text-emerald-400 font-mono font-semibold">
+                    {kardexProduct.unit_type === 'weight'
+                      ? `${Number(kardexProduct.stock).toFixed(3)} kg`
+                      : kardexProduct.stock}
+                  </span>{' '}
+                  · Costo promedio: S/ {Number(kardexProduct.cost_price).toFixed(2)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setKardexProduct(null)}
+                className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6">
+              {loadingKardex ? (
+                <p className="text-center text-sm text-slate-400 py-8">Cargando movimientos...</p>
+              ) : kardexMovements.length === 0 ? (
+                <p className="text-center text-sm text-slate-400 py-8">
+                  Este producto aún no tiene movimientos registrados (ventas o compras).
+                </p>
+              ) : (
+                <div className="overflow-x-auto max-h-96 overflow-y-auto border border-slate-800 rounded-xl">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-800 bg-slate-900/90 text-slate-400 uppercase">
+                        <th className="py-2.5 px-3">Fecha y Hora</th>
+                        <th className="py-2.5 px-3">Tipo</th>
+                        <th className="py-2.5 px-3 text-right">Cantidad</th>
+                        <th className="py-2.5 px-3 text-right">Anterior</th>
+                        <th className="py-2.5 px-3 text-right">Nuevo</th>
+                        <th className="py-2.5 px-3">Detalle</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800">
+                      {kardexMovements.map((m) => {
+                        const badge = MOVEMENT_LABELS[m.movement_type]
+                        const qty = Number(m.quantity)
+                        return (
+                          <tr key={m.id} className="hover:bg-slate-800/40">
+                            <td className="py-2.5 px-3 text-slate-300 whitespace-nowrap">
+                              {new Date(m.created_at).toLocaleString('es-PE')}
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <span className={`px-2 py-0.5 rounded border text-[11px] font-medium ${badge.color}`}>
+                                {badge.label}
+                              </span>
+                            </td>
+                            <td
+                              className={`py-2.5 px-3 text-right font-mono font-semibold ${
+                                qty >= 0 ? 'text-emerald-400' : 'text-red-400'
+                              }`}
+                            >
+                              {qty > 0 ? `+${qty}` : qty}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono text-slate-400">
+                              {Number(m.previous_stock)}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono text-white font-semibold">
+                              {Number(m.new_stock)}
+                            </td>
+                            <td className="py-2.5 px-3 text-slate-300">{m.notes ?? '—'}</td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}
