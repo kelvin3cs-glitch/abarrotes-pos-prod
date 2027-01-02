@@ -176,7 +176,7 @@ export function CashSessionPage() {
     : 0
 
   const totalSales =
-    summary.efectivo + summary.yape + summary.plin + summary.tarjeta + summary.fiado
+    summary.efectivo + summary.yape + summary.plin + summary.tarjeta
 
   /* ---------------------------------------------------------
    * Abrir turno de caja
